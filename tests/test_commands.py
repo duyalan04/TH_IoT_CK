@@ -8,9 +8,9 @@ import json
 import paho.mqtt.client as mqtt
 
 # Configuration
-MQTT_BROKER = "broker.hivemq.com"
+MQTT_BROKER = "broker.emqx.io"
 MQTT_PORT = 1883
-TOPIC_NS = "demo/room1"
+TOPIC_NS = "lab/room1"
 
 def send_command(command_dict):
     """Send a single command to the device"""

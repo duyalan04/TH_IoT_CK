@@ -11,9 +11,9 @@ import threading
 import requests
 
 # Configuration
-BROKER_HOST = "broker.hivemq.com"
+BROKER_HOST = "broker.emqx.io"
 BROKER_PORT = 1883
-TOPIC_NAMESPACE = "demo/room1"
+TOPIC_NAMESPACE = "lab/room1"
 WEB_DASHBOARD = "http://localhost:3000/index.html"
 FLUTTER_APP = "http://localhost:8080/index.html"
 

@@ -4,12 +4,10 @@ import 'dart:js' as js;
 import 'package:flutter/material.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(MyApp());
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
-
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
@@ -29,21 +27,18 @@ class MyApp extends StatelessWidget {
           shadowColor: Colors.black.withOpacity(0.1),
         ),
       ),
-      home: const IoTControllerPage(),
+      home: IoTControllerPage(),
       debugShowCheckedModeBanner: false,
     );
   }
 }
 
 class IoTControllerPage extends StatefulWidget {
-  const IoTControllerPage({super.key});
-
   @override
   State<IoTControllerPage> createState() => _IoTControllerPageState();
 }
 
 class _IoTControllerPageState extends State<IoTControllerPage> {
-  // MQTT connection states
   bool _brokerConnected = false;
   bool _deviceOnline = false;
   String _lightState = 'off';
@@ -52,26 +47,60 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
   String _firmware = '--';
   String _lastUpdate = '--';
 
+  // Log messages
+  List<String> _logs = [];
+  final ScrollController _logController = ScrollController();
+
   @override
   void initState() {
     super.initState();
+    _loadDeviceState(); // Load trạng thái cũ từ LocalStorage
     _initializeMQTT();
   }
 
+  /// ============================
+  /// LocalStorage
+  /// ============================
+  void _saveDeviceState() {
+    html.window.localStorage['led'] = _lightState;
+    html.window.localStorage['fan'] = _fanState;
+    html.window.localStorage['lastUpdate'] = _lastUpdate;
+  }
+
+  void _loadDeviceState() {
+    _lightState = html.window.localStorage['led'] ?? 'off';
+    _fanState = html.window.localStorage['fan'] ?? 'off';
+    _lastUpdate = html.window.localStorage['lastUpdate'] ?? '--';
+  }
+
+  /// ============================
+  /// Logging
+  /// ============================
+  void _addLog(String message) {
+    setState(() {
+      _logs.add('${DateTime.now().toString().substring(11, 19)} → $message');
+      Future.delayed(Duration(milliseconds: 100), () {
+        if (_logController.hasClients)
+          _logController.jumpTo(_logController.position.maxScrollExtent);
+      });
+    });
+  }
+
+  /// ============================
+  /// MQTT
+  /// ============================
   void _initializeMQTT() {
-    // Load MQTT.js library and initialize connection
     html.document.head!.append(html.ScriptElement()
       ..src = 'https://unpkg.com/mqtt/dist/mqtt.min.js'
       ..onLoad.listen((_) => _connectMQTT()));
   }
 
   void _connectMQTT() {
-    // MQTT configuration matching ESP32 simulator
-    const broker = 'wss://broker.hivemq.com:8884/mqtt';
-    const topicNamespace = 'demo/room1';
-    
-    // Create MQTT client using JavaScript
-    js.context.callMethod('eval', ['''
+    const broker = 'wss://broker.emqx.io:8084/mqtt';
+    const topicNamespace = 'lab/room1';
+
+    js.context.callMethod('eval', [
+      '''
       window.flutterMqttClient = mqtt.connect('$broker', {
         clientId: 'flutter_web_' + Math.random().toString(16).substr(2, 8)
       });
@@ -79,8 +108,6 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
       window.flutterMqttClient.on('connect', function() {
         console.log('Flutter MQTT connected');
         window.dispatchEvent(new CustomEvent('mqtt_connected'));
-        
-        // Subscribe to device state and online status
         window.flutterMqttClient.subscribe('$topicNamespace/device/state');
         window.flutterMqttClient.subscribe('$topicNamespace/sys/online');
       });
@@ -97,7 +124,6 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
         window.dispatchEvent(new CustomEvent('mqtt_error'));
       });
       
-      // Function to send commands
       window.sendMqttCommand = function(device, action) {
         const topic = '$topicNamespace/device/cmd';
         const command = {};
@@ -106,22 +132,19 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
         window.flutterMqttClient.publish(topic, payload);
         console.log('Sent command:', device, action);
       };
-    ''']);
+    '''
+    ]);
 
-    // Listen for MQTT events
     html.window.addEventListener('mqtt_connected', (event) {
       if (mounted) {
-        setState(() {
-          _brokerConnected = true;
-        });
+        setState(() => _brokerConnected = true);
+        _addLog('MQTT Broker connected');
       }
     });
 
     html.window.addEventListener('mqtt_message', (event) {
       final detail = (event as html.CustomEvent).detail;
-      final topic = detail['topic'];
-      final payload = detail['payload'];
-      _handleMqttMessage(topic, payload);
+      _handleMqttMessage(detail['topic'], detail['payload']);
     });
 
     html.window.addEventListener('mqtt_error', (event) {
@@ -130,35 +153,37 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
           _brokerConnected = false;
           _deviceOnline = false;
         });
+        _addLog('MQTT Error');
       }
     });
   }
 
   void _handleMqttMessage(String topic, String payload) {
     if (!mounted) return;
+    _addLog('MQTT [$topic]: $payload');
 
     try {
       final data = jsonDecode(payload);
-      
       if (topic.endsWith('/device/state')) {
         setState(() {
-          _lightState = data['light'] ?? 'unknown';
+          _lightState = data['led'] ?? 'unknown';
           _fanState = data['fan'] ?? 'unknown';
           _rssi = '${data['rssi'] ?? 0} dBm';
           _firmware = data['fw'] ?? '--';
           _lastUpdate = DateTime.now().toString().substring(11, 19);
         });
+        _saveDeviceState();
       } else if (topic.endsWith('/sys/online')) {
         setState(() {
           _deviceOnline = data['online'] ?? false;
         });
       }
     } catch (e) {
-      print('Error parsing MQTT message: $e');
+      _addLog('Error parsing MQTT message: $e');
     }
   }
 
-  void _toggleDevice(String device) {
+  void _toggleDevice(String device, bool value) {
     if (!_brokerConnected || !_deviceOnline) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -169,19 +194,29 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
       return;
     }
 
-    // Send MQTT command
-    js.context.callMethod('sendMqttCommand', [device, 'toggle']);
-    
-    // Show feedback
+    String action = value ? 'on' : 'off';
+    js.context.callMethod('sendMqttCommand', [device, action]);
+    _addLog('Command sent: $device → $action');
+
+    setState(() {
+      if (device == 'led') _lightState = action;
+      if (device == 'fan') _fanState = action;
+      _lastUpdate = DateTime.now().toString().substring(11, 19);
+    });
+    _saveDeviceState();
+
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('${device.toUpperCase()} command sent!'),
+        content: Text('${device.toUpperCase()} turned $action!'),
         duration: const Duration(seconds: 1),
         backgroundColor: Colors.blue,
       ),
     );
   }
 
+  /// ============================
+  /// UI
+  /// ============================
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -218,18 +253,18 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
             padding: const EdgeInsets.all(16.0),
             child: Column(
               children: [
-                // Status Cards with enhanced design
                 Row(
                   children: [
                     Expanded(
                       child: _StatusCard(
                         title: 'MQTT Broker',
-                        status: _brokerConnected ? 'Connected' : 'Connecting...',
+                        status:
+                            _brokerConnected ? 'Connected' : 'Connecting...',
                         color: _brokerConnected ? Colors.green : Colors.orange,
                         icon: _brokerConnected ? Icons.wifi : Icons.wifi_off,
-                        gradient: _brokerConnected 
-                          ? [Colors.green.shade400, Colors.green.shade600]
-                          : [Colors.orange.shade400, Colors.orange.shade600],
+                        gradient: _brokerConnected
+                            ? [Colors.green.shade400, Colors.green.shade600]
+                            : [Colors.orange.shade400, Colors.orange.shade600],
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -238,149 +273,160 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
                         title: 'ESP32 Device',
                         status: _deviceOnline ? 'Online' : 'Offline',
                         color: _deviceOnline ? Colors.blue : Colors.grey,
-                        icon: _deviceOnline ? Icons.developer_board : Icons.developer_board_off,
-                        gradient: _deviceOnline 
-                          ? [Colors.blue.shade400, Colors.blue.shade600]
-                          : [Colors.grey.shade400, Colors.grey.shade600],
+                        icon: _deviceOnline
+                            ? Icons.developer_board
+                            : Icons.developer_board_off,
+                        gradient: _deviceOnline
+                            ? [Colors.blue.shade400, Colors.blue.shade600]
+                            : [Colors.grey.shade400, Colors.grey.shade600],
                       ),
                     ),
                   ],
                 ),
-                
                 const SizedBox(height: 24),
-                
-                // Control Cards with modern design
                 Expanded(
-                  child: Column(
+                  child: Row(
                     children: [
-                      _ControlCard(
-                        title: '💡 Smart Light',
-                        icon: Icons.lightbulb_rounded,
-                        value: _lightState == 'on',
-                        onChanged: _brokerConnected && _deviceOnline
-                            ? (value) => _toggleDevice('light')
-                            : null,
-                        subtitle: 'Status: ${_lightState.toUpperCase()}',
-                        activeGradient: [Colors.orange.shade400, Colors.orange.shade600],
-                      ),
-                      
-                      const SizedBox(height: 16),
-                      
-                      _ControlCard(
-                        title: '🌀 Smart Fan',
-                        icon: Icons.air_rounded,
-                        value: _fanState == 'on',
-                        onChanged: _brokerConnected && _deviceOnline
-                            ? (value) => _toggleDevice('fan')
-                            : null,
-                        subtitle: 'Status: ${_fanState.toUpperCase()}',
-                        activeGradient: [Colors.cyan.shade400, Colors.cyan.shade600],
-                      ),
-                      
-                      const SizedBox(height: 24),
-                      
-                      // Enhanced Device Info Card
-                      Card(
-                        elevation: 8,
-                        shadowColor: Colors.purple.withOpacity(0.3),
-                        child: Container(
-                          width: double.infinity,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(16),
-                            gradient: LinearGradient(
-                              colors: [
-                                Colors.purple.shade50,
-                                Colors.blue.shade50,
+                      // Control cards left
+                      Expanded(
+                        flex: 2,
+                        child: Column(
+                          children: [
+                            _ControlCard(
+                              title: '💡 LED',
+                              icon: Icons.lightbulb_rounded,
+                              value: _lightState == 'on',
+                              onChanged: _brokerConnected && _deviceOnline
+                                  ? (value) => _toggleDevice('led', value)
+                                  : null,
+                              subtitle: 'Status: ${_lightState.toUpperCase()}',
+                              activeGradient: [
+                                Colors.orange.shade400,
+                                Colors.orange.shade600
                               ],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
                             ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(20.0),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                        color: Colors.purple.shade100,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Icon(Icons.info_rounded, color: Colors.purple.shade700, size: 20),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Text(
-                                      'Device Information',
-                                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.purple.shade800,
-                                      ),
-                                    ),
-                                  ],
+                            const SizedBox(height: 16),
+                            _ControlCard(
+                              title: '🌀 Fan',
+                              icon: Icons.air_rounded,
+                              value: _fanState == 'on',
+                              onChanged: _brokerConnected && _deviceOnline
+                                  ? (value) => _toggleDevice('fan', value)
+                                  : null,
+                              subtitle: 'Status: ${_fanState.toUpperCase()}',
+                              activeGradient: [
+                                Colors.cyan.shade400,
+                                Colors.cyan.shade600
+                              ],
+                            ),
+                            const SizedBox(height: 24),
+                            Card(
+                              elevation: 8,
+                              shadowColor: Colors.purple.withOpacity(0.3),
+                              child: Container(
+                                width: double.infinity,
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(16),
+                                  gradient: LinearGradient(
+                                    colors: [
+                                      Colors.purple.shade50,
+                                      Colors.blue.shade50,
+                                    ],
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                  ),
                                 ),
-                                const SizedBox(height: 16),
-                                _InfoRow('📡 WiFi Signal', _rssi),
-                                _InfoRow('💿 Firmware', _firmware),
-                                _InfoRow('⏰ Last Update', _lastUpdate),
-                              ],
+                                child: Padding(
+                                  padding: const EdgeInsets.all(20.0),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.all(8),
+                                            decoration: BoxDecoration(
+                                              color: Colors.purple.shade100,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Icon(Icons.info_rounded,
+                                                color: Colors.purple.shade700,
+                                                size: 20),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Text(
+                                            'Device Information',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleLarge
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.purple.shade800,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 16),
+                                      _InfoRow('📡 WiFi Signal', _rssi),
+                                      _InfoRow('💿 Firmware', _firmware),
+                                      _InfoRow('⏰ Last Update', _lastUpdate),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
+                          ],
+                        ),
+                      ),
+
+                      const SizedBox(width: 16),
+
+                      // Log panel right
+                      Expanded(
+                        flex: 1,
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: Colors.black87,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '📜 Logs',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 16,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Expanded(
+                                child: ListView.builder(
+                                  controller: _logController,
+                                  itemCount: _logs.length,
+                                  itemBuilder: (context, index) {
+                                    return Text(
+                                      _logs[index],
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: Colors.greenAccent,
+                                        fontFamily: 'Courier',
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ],
                   ),
                 ),
-                
-                // Connection status info
-                if (!_brokerConnected)
-                  Container(
-                    margin: const EdgeInsets.only(top: 16),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.shade100,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.orange.shade300),
-                    ),
-                    child: Row(
-                      children: [
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Connecting to MQTT broker...',
-                          style: TextStyle(color: Colors.orange.shade700),
-                        ),
-                      ],
-                    ),
-                  ),
-                  
-                // Sync status indicator
-                if (_brokerConnected && _deviceOnline)
-                  Container(
-                    margin: const EdgeInsets.only(top: 16),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: Colors.green.shade100,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: Colors.green.shade300),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(Icons.sync, color: Colors.green.shade700, size: 16),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Synced with Web Dashboard',
-                          style: TextStyle(color: Colors.green.shade700, fontWeight: FontWeight.w500),
-                        ),
-                      ],
-                    ),
-                  ),
               ],
             ),
           ),
@@ -396,7 +442,7 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
-            label, 
+            label,
             style: TextStyle(
               fontWeight: FontWeight.w600,
               color: Colors.purple.shade700,
@@ -410,7 +456,7 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              value, 
+              value,
               style: TextStyle(
                 color: Colors.purple.shade800,
                 fontWeight: FontWeight.w500,
@@ -424,6 +470,7 @@ class _IoTControllerPageState extends State<IoTControllerPage> {
   }
 }
 
+// ===== Status Card =====
 class _StatusCard extends StatelessWidget {
   final String title;
   final String status;
@@ -487,6 +534,7 @@ class _StatusCard extends StatelessWidget {
   }
 }
 
+// ===== Control Card =====
 class _ControlCard extends StatelessWidget {
   final String title;
   final IconData icon;
@@ -508,22 +556,24 @@ class _ControlCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Card(
       elevation: value ? 8 : 4,
-      shadowColor: value ? activeGradient.first.withOpacity(0.3) : Colors.black.withOpacity(0.1),
+      shadowColor: value
+          ? activeGradient.first.withOpacity(0.3)
+          : Colors.black.withOpacity(0.1),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          gradient: value 
-            ? LinearGradient(
-                colors: activeGradient,
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              )
-            : LinearGradient(
-                colors: [Colors.grey.shade100, Colors.grey.shade200],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
+          gradient: value
+              ? LinearGradient(
+                  colors: activeGradient,
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                )
+              : LinearGradient(
+                  colors: [Colors.grey.shade100, Colors.grey.shade200],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
         ),
         child: Padding(
           padding: const EdgeInsets.all(20.0),
@@ -532,7 +582,9 @@ class _ControlCard extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: value ? Colors.white.withOpacity(0.2) : Colors.grey.shade300,
+                  color: value
+                      ? Colors.white.withOpacity(0.2)
+                      : Colors.grey.shade300,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(

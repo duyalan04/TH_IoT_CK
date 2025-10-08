@@ -11,15 +11,19 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  
+
   # MQTT client for TCP connection
   mqtt_client: ^10.2.0
-  
+
   # State management
   provider: ^6.1.1
   
   # UI components
   cupertino_icons: ^1.0.6
+
+  # SQLite
+  sqflite: ^2.2.8+3
+  path: ^1.8.3
 
 dev_dependencies:
   flutter_test:
@@ -28,7 +32,7 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  
+
   # App icon and assets (optional)
   # assets:
   #   - images/

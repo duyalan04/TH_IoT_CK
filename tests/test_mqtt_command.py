@@ -9,9 +9,9 @@ import json
 import time
 
 # MQTT Configuration
-BROKER_HOST = "broker.hivemq.com"
+BROKER_HOST = "broker.emqx.io"
 BROKER_PORT = 1883
-TOPIC_NAMESPACE = "demo/room1"
+TOPIC_NAMESPACE = "lab/room1"
 
 def on_connect(client, userdata, flags, rc):
     if rc == 0:
